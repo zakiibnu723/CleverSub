@@ -4,17 +4,31 @@ buildscript {
         minSdkVersion = 24
         compileSdkVersion = 36
         targetSdkVersion = 36
-        ndkVersion = "27.1.12297006"
+        ndkVersion = "26.1.10909125"
         kotlinVersion = "2.1.20"
+        // ffmpegKitPackage = "https" 
     }
     repositories {
         google()
         mavenCentral()
+        maven { url "https://jitpack.io" }
     }
     dependencies {
         classpath("com.android.tools.build:gradle")
         classpath("com.facebook.react:react-native-gradle-plugin")
         classpath("org.jetbrains.kotlin:kotlin-gradle-plugin")
+    }
+}
+
+allprojects {
+    repositories {
+        google()
+        mavenCentral()
+        maven { url "https://www.jitpack.io" }
+        // maven { url "https://maven.google.com" }
+        // maven { url "https://repo.arthenica.com/releases" }
+        // maven { url "https://repo1.maven.org/maven2/" }
+        // maven { url "https://oss.sonatype.org/content/repositories/snapshots/" }
     }
 }
 
