@@ -10,7 +10,6 @@ import Icon from 'react-native-vector-icons/MaterialIcons';
 
 // Import Screens
 import HomeScreen from '../screens/HomeScreen';
-import ProjectsScreen from '../screens/ProjectsScreen';
 import SettingsScreen from '../screens/SettingsScreen';
 import VideoPickerScreen from '../screens/VideoPickerScreen';
 import EditorScreen from '../screens/EditorScreen';
@@ -51,8 +50,6 @@ const TabNavigator = () => {
           
           if (route.name === 'Home') {
             iconName = focused ? 'home' : 'home';
-          } else if (route.name === 'Projects') {
-            iconName = focused ? 'folder' : 'folder-open';
           } else if (route.name === 'Settings') {
             iconName = focused ? 'settings' : 'settings';
           }
@@ -75,13 +72,6 @@ const TabNavigator = () => {
         component={HomeScreen}
         options={{
           tabBarLabel: 'Home',
-        }}
-      />
-      <Tab.Screen 
-        name="Projects" 
-        component={ProjectsScreen}
-        options={{
-          tabBarLabel: 'Projects',
         }}
       />
       <Tab.Screen 

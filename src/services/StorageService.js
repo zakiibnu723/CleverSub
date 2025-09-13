@@ -143,18 +143,28 @@ class StorageService {
       const projects = await this.getProjects();
       const projectId = project.id || Date.now().toString();
       
+      const nowIso = new Date().toISOString();
+      const prev = projects[projectId] || {};
+      
+      // Determine if this save is a meaningful edit (title/subtitles/status change)
+      const titleChanged = prev.title !== project.title && typeof project.title === 'string';
+      const subsChanged = Array.isArray(project.subtitles) && project.subtitles !== prev.subtitles;
+      const statusChanged = prev.status !== project.status && typeof project.status === 'string';
+
       const projectData = {
+        ...prev,
         ...project,
         id: projectId,
-        updatedAt: new Date().toISOString(),
-        createdAt: project.createdAt || new Date().toISOString(),
+        updatedAt: nowIso,
+        createdAt: project.createdAt || prev.createdAt || nowIso,
+        lastEdited: (titleChanged || subsChanged) ? nowIso : (project.lastEdited || prev.lastEdited || null),
       };
 
       projects[projectId] = projectData;
       await AsyncStorage.setItem(STORAGE_KEYS.PROJECTS, JSON.stringify(projects));
       
-      // Update recent projects
-      await this.addToRecentProjects(projectData);
+  // Update recent projects (sorted inside)
+  await this.addToRecentProjects(projectData);
       
       return projectId;
     } catch (error) {
@@ -216,11 +226,17 @@ class StorageService {
    * @param {number} limit 
    * @returns {Promise<Array>}
    */
-  async getRecentProjects(limit = 5) {
+  async getRecentProjects() {
     try {
       const recent = await AsyncStorage.getItem(STORAGE_KEYS.RECENT_PROJECTS);
       const recentList = recent ? JSON.parse(recent) : [];
-      return recentList.slice(0, limit);
+      // Sort by lastEdited desc, fallback to updatedAt
+      const sorted = recentList.sort((a, b) => {
+        const aTime = Date.parse(a.lastEdited || a.updatedAt || 0) || 0;
+        const bTime = Date.parse(b.lastEdited || b.updatedAt || 0) || 0;
+        return bTime - aTime;
+      });
+      return sorted;
     } catch (error) {
       console.error('Error getting recent projects:', error);
       return [];
@@ -234,14 +250,18 @@ class StorageService {
    */
   async addToRecentProjects(project) {
     try {
-      const recent = await this.getRecentProjects(10);
-      
-      // Remove if already exists
+      // Use raw storage to avoid double-sorting recursion
+      const stored = await AsyncStorage.getItem(STORAGE_KEYS.RECENT_PROJECTS);
+      const recent = stored ? JSON.parse(stored) : [];
       const filtered = recent.filter(p => p.id !== project.id);
-      
-      // Add to front
-      const updated = [project, ...filtered].slice(0, 10);
-      
+      const merged = [project, ...filtered];
+      // Sort by lastEdited desc, fallback to updatedAt
+      merged.sort((a, b) => {
+        const aTime = Date.parse(a.lastEdited || a.updatedAt || 0) || 0;
+        const bTime = Date.parse(b.lastEdited || b.updatedAt || 0) || 0;
+        return bTime - aTime;
+      });
+      const updated = merged.slice(0, 10);
       await AsyncStorage.setItem(STORAGE_KEYS.RECENT_PROJECTS, JSON.stringify(updated));
     } catch (error) {
       console.error('Error adding to recent projects:', error);

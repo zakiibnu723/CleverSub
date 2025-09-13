@@ -15,6 +15,7 @@
   },
   "dependencies": {
     "@react-native-async-storage/async-storage": "^2.2.0",
+    "@react-native-community/slider": "^4.4.4",
     "@react-native-documents/picker": "^10.1.5",
     "@react-navigation/bottom-tabs": "^6.6.1",
     "@react-navigation/native": "^6.1.18",
@@ -33,13 +34,12 @@
     "react-native-orientation-locker": "^1.7.0",
     "react-native-permissions": "^4.1.5",
     "react-native-reanimated": "3.19.1",
-    "react-native-safe-area-context": "^5.5.2",
+    "react-native-safe-area-context": "^5.6.1",
     "react-native-screens": "^4.0.0",
     "react-native-share": "^10.2.1",
-    "react-native-slider": "^0.11.0",
     "react-native-toast-message": "^2.2.1",
-    "react-native-vector-icons": "^10.2.0",
-    "react-native-video": "^6.7.0"
+    "react-native-vector-icons": "^10.3.0",
+    "react-native-video": "^6.16.1"
   },
   "devDependencies": {
     "@babel/core": "^7.25.2",

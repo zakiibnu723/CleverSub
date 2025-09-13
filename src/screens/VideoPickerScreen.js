@@ -17,7 +17,8 @@ import LinearGradient from 'react-native-linear-gradient';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import {useSafeAreaInsets} from 'react-native-safe-area-context';
 
-import { pick, types, keepLocalCopy } from '@react-native-documents/picker';
+import { pick, types } from '@react-native-documents/picker';
+import MediaService from '../services/MediaService';
 
 import {Colors} from '../styles/Colors';
 import {TextStyles} from '../styles/Typography';
@@ -76,17 +77,25 @@ const VideoPickerScreen = ({navigation}) => {
           setIsProcessing(false);
           return;
         }
+        // Salin ke storage privat aplikasi agar persisten setelah restart
+        let toEditorUri = null;
+        try {
+          toEditorUri = await MediaService.importVideoToAppStorage(video.uri, video.name);
+          // Relink semua project yang refer ke source uri
+          MediaService.relinkProjectsBySourceUri(video.uri, toEditorUri).then((changed) => {
+            if (changed > 0) {
+              console.log(`🔗 Relinked ${changed} projects to persistent media`);
+            }
+          }).catch(() => {});
+        } catch (e) {
+          console.warn('⚠️ Import to app storage failed, fallback to original URI', e?.message || e);
+          toEditorUri = video.uri;
+        }
 
-        // Simpan local copy jika perlu (opsional)
-        // const [localCopy] = await keepLocalCopy({
-        //   files: [{ uri: video.uri, fileName: video.name ?? 'fallbackName' }],
-        //   destination: 'documentDirectory',
-        // });
-
-        setSelectedVideo(video);
+        setSelectedVideo({ ...video, uri: toEditorUri });
         setTimeout(() => {
-          navigation.navigate('Editor', { videoUri: video.uri, videoName: video.name });
-        }, 1000);
+          navigation.navigate('Editor', { videoUri: toEditorUri, videoName: video.name });
+        }, 800);
       }
     } catch (error) {
       // @react-native-documents/picker tidak punya isCancel, jadi abaikan jika user cancel
