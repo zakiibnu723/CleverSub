@@ -29,20 +29,30 @@ export const Colors = {
   errorLight: '#F87171', // Red-400
   
   // Neutral Colors - Professional Gray Scale
-  background: '#0F0F23', // Very Dark Blue
-  backgroundLight: '#1E1B4B', // Dark Blue
-  surface: '#312E81', // Medium Blue
-  surfaceLight: '#3730A3', // Light Blue
+  // background: '#0F0F23', // Very Dark Blue
+  // backgroundLight: '#1E1B4B', // Dark Blue
+  // surface: '#312E81', // Medium Blue
+  // surfaceLight: '#3730A3', // Light Blue
+
+  background: '#131313ff', // Very Dark Blue
+  backgroundLight: '#202020ff', // Dark Blue
+  surface: '#535353ff', // Medium Blue
+  surfaceLight: '#7e7e7eff', // Light Blue
   
   // Text Colors
   textPrimary: '#FFFFFF', // Pure White
   textSecondary: '#E5E7EB', // Gray-200
   textMuted: '#9CA3AF', // Gray-400
   textDisabled: '#6B7280', // Gray-500
+
+  grayLight: '#464646ff', // Gray-300
+  grayDark: '#2b2b2bff', // Gray-100
   
   // Card & Component Colors
-  card: '#1E1B4B', // Dark Blue
-  cardLight: '#312E81', // Medium Blue
+  // card: '#020202ff', // Dark Blue
+  // cardLight: '#312E81', // Medium Blue
+  card: '#202020ff', // Dark Blue
+  cardLight: '#3a3a3aff', // Medium Blue
   border: '#374151', // Gray-700
   borderLight: '#4B5563', // Gray-600
   

@@ -18,17 +18,27 @@
  */
 
 const DEFAULTS = {
-  maxCPL: 17,                 // default menengah (akan adaptif tergantung mode)
-  maxCPS: 8,                 // wajar untuk longform; mode short bisa override jadi rendah
+  maxCPL: 999,               // effectively disabled by default; use word-based controls
+  maxCPS: 999,               // effectively disabled by default; use word-based controls
   minDuration: 1000,
   pauseThreshold: 400,
   maxDuration: 5200,          // sedikit lebih longgar untuk longform
   targetDuration: 2600,       // panduan soft (balanced / loose)
   minWordsPerSegment: 2,
-  disableShortNewline: false,  // true = segmen pendek jadikan single line
+  // New: optional word-count controls
+  // If provided, targetWordsPerSegment biases split points
+  // If provided, maxWordsPerSegment is a HARD cap (never exceed)
+  targetWordsPerSegment: undefined,
+  maxWordsPerSegment: undefined,
+  // New: line break UI toggle - when true, force two-line split inside segment (prefer longer top line)
+  lineBreakEnabled: false,
   shortSegmentWordThreshold: 6,
   shortSegmentCharThreshold: 32,
   segmentationMode: 'balanced', // 'strict' | 'balanced' | 'loose'
+  // Per-word timing smoothing to reduce flicker/blink
+  minWordDuration: 110,          // ms, soft minimum per-word visibility
+  wordBoundaryPad: 0,           // ms safety gap when clamping to next word (0 = no gap to avoid flicker)
+  smoothWordBoundaries: true,   // adjust ends toward next.start when needed
   // Punctuation sets
   strongPunctuation: ['.', '!', '?', ';', ':'],
   weakPunctuation: [','],
@@ -89,8 +99,8 @@ export function smartLineBreakCompact(wordsInput = [], options = {}) {
     // Lakukan balancing dalam chunk (punctuation ada hanya di kata terakhir bila ada pada raw kata)
     const chunkSegs = splitChunkBalanced(chunk, opts);
     for (const segWords of chunkSegs) {
-      const start = segWords[0].start ?? segWords[0].end ?? 0;
-      const end = segWords[segWords.length - 1].end ?? segWords[segWords.length - 1].start ?? start;
+      let start = segWords[0].start ?? segWords[0].end ?? 0;
+      let end = segWords[segWords.length - 1].end ?? segWords[segWords.length - 1].start ?? start;
       let text = segWords.map(w => w.word).join(" ").replace(/\s+/g, " ").trim();
       text = tidyText(text);
       // Single line preferred; jika terlalu panjang (fallback) bisa dipecah 2 line dengan ensureMaxTwoLines
@@ -98,7 +108,20 @@ export function smartLineBreakCompact(wordsInput = [], options = {}) {
         text = ensureMaxTwoLines(text, opts.maxCPL);
       }
       text = tidyText(text);
-      segments.push({ text, start, end });
+      // Sertakan metadata timing per-kata agar bisa highlight (karaoke style)
+      let words = segWords.map(w => ({
+        text: String(w.word || ''),
+        start: w.start ?? w.end ?? start,
+        end: w.end ?? w.start ?? end,
+      }));
+      // Normalize per-word timings to avoid flicker and boundary glitches
+      words = normalizeWordTimings(words, start, end, opts);
+      // Align segment boundaries to normalized word timings
+      if (words.length) {
+        start = words[0].start ?? start;
+        end = words[words.length - 1].end ?? end;
+      }
+      segments.push({ text, start, end, words });
     }
     chunk = [];
     chunkStart = null;
@@ -181,13 +204,124 @@ export function smartLineBreakCompact(wordsInput = [], options = {}) {
   // Enforcement: gabung segmen terlalu pendek (< minDuration) bila aman & tidak melanggar aturan punctuation
   const merged = enforceMinDuration(segments, opts);
 
-  // Pastikan tidak ada segmen berakhir dengan conjunction; geser ke segmen berikutnya jika bisa
-  const adjusted = fixConjunctionAtEnd(merged, opts);
+  // Enforce HARD cap on words per segment if configured, after any merges
+  const wordCapped = enforceMaxWordsPerSegment(merged, opts);
 
-  const final = adjusted.map(seg => {
+  // Pastikan tidak ada segmen berakhir dengan conjunction; geser ke segmen berikutnya jika bisa
+  const adjusted = fixConjunctionAtEnd(wordCapped, opts);
+
+  // Final pass: ensure per-word timings in all segments obey smoothing rules
+  const normalized = adjusted.map(seg => {
+    if (!Array.isArray(seg.words) || seg.words.length === 0) return seg;
+    const words = normalizeWordTimings(seg.words, seg.start, seg.end, opts);
+    return { ...seg, words, start: words[0]?.start ?? seg.start, end: words[words.length-1]?.end ?? seg.end };
+  });
+
+  const final = normalized.map(seg => {
+    // Jangan hilangkan metadata words
     return { ...seg, text: formatSegmentText(seg.text, opts) };
   });
   return final;
+}
+
+/**
+ * Normalize per-word timings inside a segment to reduce flicker and avoid glitches.
+ * Ensures:
+ *  - Monotonic non-overlapping intervals
+ *  - Soft minimum duration per word (minWordDuration), scaled down if segment is too short
+ *  - Ends clamped to next.start - wordBoundaryPad (or segment end)
+ */
+function normalizeWordTimings(wordsIn, segStart, segEnd, opts) {
+  if (!Array.isArray(wordsIn) || wordsIn.length === 0) return [];
+  // Force zero pad to guarantee no gaps (end[i] === start[i+1])
+  const segS = Math.max(0, segStart ?? 0);
+  const segE = Math.max(segS, segEnd ?? segS);
+  const totalDur = Math.max(0, segE - segS);
+  const n = wordsIn.length;
+  const hardMin = Math.max(0, opts.minWordDuration ?? 90);
+
+  // Build a stable list preserving original order
+  const arr = wordsIn.map((w, idx) => {
+    const oS = (typeof w.start === 'number') ? w.start : undefined;
+    const oE = (typeof w.end === 'number') ? w.end : undefined;
+    const s = oS ?? oE ?? segS;
+    const e = oE ?? oS ?? segE;
+    const od = Math.max(1, (e - s));
+    return {
+      text: String(w.text || ''),
+      originalStart: oS,
+      originalEnd: oE,
+      originalDur: od,
+      idx,
+    };
+  });
+
+  // If the segment has no time, return zero-length chained words at segS
+  if (totalDur <= 0) {
+    return arr.map(a => ({ text: a.text, start: segS, end: segS }));
+  }
+
+  // Compute the maximum uniform minimum that still fits in the segment
+  // We want at least hardMin when possible, else fall back to average
+  const avgMin = Math.floor(totalDur / n);
+  const visibleMin = Math.max(0, Math.min(hardMin, avgMin));
+
+  // Distribute the remaining slack proportionally to original durations
+  const baseTotal = visibleMin * n;
+  let slack = Math.max(0, totalDur - baseTotal);
+  const sumWeights = arr.reduce((s, a) => s + Math.max(1, a.originalDur), 0);
+  const extra = new Array(n).fill(0);
+  if (slack > 0 && sumWeights > 0) {
+    // First pass: floor allocation
+    let used = 0;
+    const fracs = [];
+    for (let i = 0; i < n; i++) {
+      const raw = slack * (Math.max(1, arr[i].originalDur) / sumWeights);
+      const add = Math.floor(raw);
+      extra[i] = add;
+      used += add;
+      fracs.push({ i, frac: raw - add });
+    }
+    // Distribute the remainder by largest fractional parts
+    let rem = slack - used;
+    if (rem > 0) {
+      fracs.sort((a, b) => b.frac - a.frac);
+      for (let k = 0; k < fracs.length && rem > 0; k++, rem--) {
+        extra[fracs[k].i] += 1;
+      }
+    }
+  }
+
+  // Allocate durations and build strictly chained times
+  const durations = new Array(n).fill(0).map((_, i) => visibleMin + extra[i]);
+  // Ensure total exactly equals segment duration (fix rounding)
+  let sumDur = durations.reduce((a, b) => a + b, 0);
+  const diff = totalDur - sumDur;
+  if (diff !== 0) durations[n - 1] += diff; // push any remainder to last word
+
+  // Avoid negative durations due to extreme rounding (very rare)
+  for (let i = 0; i < n; i++) {
+    if (durations[i] < 0) durations[i] = 0;
+  }
+
+  // Build chained output: end[i] === start[i+1], last ends at segE
+  const out = [];
+  let cursor = segS;
+  for (let i = 0; i < n; i++) {
+    const start = cursor;
+    let end = start + durations[i];
+    // Clamp last end to segE for exact coverage
+    if (i === n - 1) end = segE;
+    // Guard against minor numeric drift
+    if (end < start) end = start;
+    out.push({ text: arr[i].text, start, end });
+    cursor = end;
+  }
+
+  if (opts.debugWordTiming) {
+    console.log('[normalizeWordTimings] seg', segS, segE, out.map(w => ({ t: w.text, s: w.start, e: w.end })));
+  }
+  return out;
 }
 
 /**
@@ -210,6 +344,11 @@ function splitChunkBalanced(chunkWords, opts) {
   const totalChars = totalText.length;
   const maxCPL = opts.maxCPL;
   let nSeg = Math.ceil(totalChars / maxCPL);
+  // If targetWordsPerSegment provided, bias number of segments upward to aim at target words per seg
+  if (opts.targetWordsPerSegment && opts.targetWordsPerSegment > 0) {
+    const nByWords = Math.ceil(chunkWords.length / Math.max(1, opts.targetWordsPerSegment));
+    nSeg = Math.max(nSeg, nByWords);
+  }
   if (nSeg < 1) nSeg = 1;
 
   // Jika hanya butuh 1 segmen atau total kata <= minWordsPerSegment -> langsung return
@@ -256,6 +395,19 @@ function splitChunkBalanced(chunkWords, opts) {
           if (current.length > 0) break;
         }
       }
+      // HARD cap by words if configured
+      if (opts.maxWordsPerSegment && opts.maxWordsPerSegment > 0 && current.length >= opts.maxWordsPerSegment) {
+        break;
+      }
+      // Soft bias by words: if we reached targetWordsPerSegment and still have segments left, allow break
+      if (
+        opts.targetWordsPerSegment && opts.targetWordsPerSegment > 0 &&
+        current.length >= opts.targetWordsPerSegment &&
+        segsRemainingAfter > 0 &&
+        current.length >= opts.minWordsPerSegment
+      ) {
+        break;
+      }
       // Jika melebihi targetLen dan masih ada segmen tersisa -> stop
       if (potential > targetLen && segsRemainingAfter > 0 && current.length >= opts.minWordsPerSegment) {
         break;
@@ -298,6 +450,30 @@ function splitChunkBalanced(chunkWords, opts) {
 }
 
 /**
+ * Enforce a HARD cap on number of words per segment by splitting segments that exceed the cap.
+ * Preserves per-word timings by slicing the words array; recomputes text/start/end from sliced words.
+ */
+function enforceMaxWordsPerSegment(segments, opts) {
+  const cap = opts.maxWordsPerSegment;
+  if (!cap || cap <= 0 || !Array.isArray(segments)) return segments;
+  const out = [];
+  for (const seg of segments) {
+    const words = Array.isArray(seg.words) ? seg.words : inferWordsFromText(seg);
+    if (!words.length) { out.push(seg); continue; }
+    if (words.length <= cap) { out.push(seg); continue; }
+    // Split words into chunks of size cap
+    for (let i = 0; i < words.length; i += cap) {
+      const slice = words.slice(i, i + cap);
+      const start = slice[0].start ?? seg.start;
+      const end = slice[slice.length - 1].end ?? seg.end;
+      const text = tidyText(slice.map(w => w.text).join(' '));
+      out.push({ text, start, end, words: slice.map(w => ({ text: w.text, start: w.start, end: w.end })) });
+    }
+  }
+  return out;
+}
+
+/**
  * Format akhir segmen: balancing newline, suppression untuk segmen pendek, orphan guard.
  */
 function formatSegmentText(text, opts) {
@@ -308,22 +484,13 @@ function formatSegmentText(text, opts) {
   const charLen = t.length;
   const isShort = (words.length <= opts.shortSegmentWordThreshold) || (charLen <= opts.shortSegmentCharThreshold);
 
-  // Jika sudah punya newline dan segmen dianggap pendek & disableShortNewline aktif -> hapus newline
-  if (opts.disableShortNewline && isShort && t.includes('\n')) {
-    t = t.replace(/\n+/g, ' ');
+  // New behavior: lineBreakEnabled forces adding a newline for multi-word segments
+  if (opts.lineBreakEnabled && !isSingleWord) {
+    // Build two lines preferring first longer; pass large maxCPL to remove char-length pressure
+    t = buildTwoLines(words, 999);
   }
 
-  // Jika belum ada newline & terlalu panjang untuk satu baris nyaman -> buat 2 baris
-  if (!t.includes('\n') && !isSingleWord) {
-    if (charLen > opts.maxCPL) {
-      t = buildTwoLines(words, opts.maxCPL);
-    }
-  }
-
-  // Jika disableShortNewline true dan setelah balancing segmen pendek -> revert single line
-  if (opts.disableShortNewline && isShort) {
-    t = t.replace(/\n+/g, ' ');
-  }
+  // If not enabled, we leave single-line text as-is; previous CPL-based split removed
 
   // Orphan handling & sanitizing
   t = orphanGuard(t);
@@ -416,6 +583,13 @@ function enforceMinDuration(segments, opts) {
           text: tidyText(seg.text + ' ' + next.text),
           start: seg.start,
           end: next.end,
+          // Satukan metadata kata bila ada
+          words: Array.isArray(seg.words) || Array.isArray(next.words)
+            ? [
+                ...(seg.words || inferWordsFromText(seg)),
+                ...(next.words || inferWordsFromText(next)),
+              ]
+            : undefined,
         };
         out.push(merged);
         i++; // skip next
@@ -424,6 +598,22 @@ function enforceMinDuration(segments, opts) {
     }
     // tidak bisa merge: tetap pertahankan
     out.push(seg);
+  }
+  return out;
+}
+
+// Helper: jika seg tidak punya metadata words, buat kasar dari teks (tanpa timing akurat)
+function inferWordsFromText(seg) {
+  if (!seg || !seg.text) return [];
+  const tokens = String(seg.text).replace(/\n+/g, ' ').split(/\s+/).filter(Boolean);
+  const count = tokens.length || 1;
+  const span = Math.max(0, (seg.end ?? 0) - (seg.start ?? 0));
+  const step = count > 0 ? span / count : 0;
+  const out = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const wStart = (seg.start ?? 0) + Math.floor(i * step);
+    const wEnd = (seg.start ?? 0) + Math.floor((i + 1) * step);
+    out.push({ text: tokens[i], start: wStart, end: wEnd });
   }
   return out;
 }

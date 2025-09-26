@@ -1,18 +1,31 @@
 import React from 'react';
-import { View, Text, TouchableOpacity, StyleSheet, ScrollView } from 'react-native';
+import { View, Text, TouchableOpacity, StyleSheet, ScrollView, Image, Animated } from 'react-native';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import Slider from '@react-native-community/slider';
 import { Colors } from '../../styles/Colors';
 import { TextStyles } from '../../styles/Typography';
 import { Spacing, BorderRadius } from '../../styles/GlobalStyles';
+import TemplateStylePanel from './TemplateStylePanel';
+import { listTemplates, applyTemplate } from '../../templates';
 
 const SubtitleTemplateTab = ({ 
   subtitlePosition, 
   subtitleScale, 
   onPositionChange, 
   onScaleChange, 
-  onTemplateSelect 
+  onTemplateSelect,
+  onStyleChange,
+  activeTemplateId,
+  styleValue,
+  linebreakValue,
+  onLinebreakChange,
 }) => {
+  const [activeId, setActiveId] = React.useState(activeTemplateId || null);
+  const [currentStyle, setCurrentStyle] = React.useState(styleValue || null);
+  React.useEffect(() => { setActiveId(activeTemplateId || null); }, [activeTemplateId]);
+  React.useEffect(() => { setCurrentStyle(styleValue || null); }, [styleValue]);
+  const [editorVisible, setEditorVisible] = React.useState(false);
+  const slideAnim = React.useRef(new Animated.Value(0)).current; // 0:grid, 1:editor
   
   const handlePositionChange = (newPosition) => {
     console.log('📍 SubtitleTemplateTab: Position changed to:', newPosition);
@@ -24,47 +37,72 @@ const SubtitleTemplateTab = ({
     onScaleChange && onScaleChange(newScale);
   };
   
-  const templates = [
-    { id: 1, name: 'Social Media', icon: 'smartphone', position: { x: 0.5, y: 0.85 }, scale: 1 },
-    { id: 2, name: 'Cinema', icon: 'movie', position: { x: 0.5, y: 0.9 }, scale: 1.2 },
-    { id: 3, name: 'YouTube', icon: 'play-circle-outline', position: { x: 0.5, y: 0.88 }, scale: 1.1 },
-    { id: 4, name: 'Documentary', icon: 'article', position: { x: 0.5, y: 0.82 }, scale: 0.9 },
-    { id: 5, name: 'Gaming', icon: 'sports-esports', position: { x: 0.5, y: 0.75 }, scale: 0.8 },
-    { id: 6, name: 'Educational', icon: 'school', position: { x: 0.5, y: 0.85 }, scale: 1 },
-  ];
+  const templates = React.useMemo(() => listTemplates(), []);
 
   const handleTemplatePress = (template) => {
-    onPositionChange(template.position);
-    onScaleChange(template.scale);
-    onTemplateSelect?.(template);
+    const result = applyTemplate(template.id); // { templateId, style, linebreak }
+    setActiveId(template.id);
+    setCurrentStyle(result.style);
+    onTemplateSelect?.(result);
+  };
+
+  const openEditor = () => {
+    if (!activeId) return;
+    setEditorVisible(true);
+    Animated.timing(slideAnim, { toValue: 1, duration: 220, useNativeDriver: true }).start();
+  };
+  const closeEditor = () => {
+    Animated.timing(slideAnim, { toValue: 0, duration: 200, useNativeDriver: true }).start(({ finished }) => {
+      if (finished) setEditorVisible(false);
+    });
+  };
+
+  const handleApplyStyle = (style) => {
+    setCurrentStyle(style);
+    onStyleChange?.(style);
   };
 
   return (
     <ScrollView style={styles.container} showsVerticalScrollIndicator={false}>
       {/* Template Grid */}
-      <View style={styles.section}>
-        {/* <Text style={styles.sectionTitle}>Subtitle Templates</Text>
-        <Text style={styles.sectionDescription}>
-          Choose from predefined subtitle styles for different content types
-        </Text> */}
-        
-        <View style={styles.templateGrid}>
-          {templates.map((template) => (
-            <TouchableOpacity
-              key={template.id}
-              style={styles.templateCard}
-              onPress={() => handleTemplatePress(template)}
-            >
-              <View style={styles.templateIcon}>
-                <Icon name={template.icon} size={24} color={Colors.primary} />
-              </View>
-              <Text style={styles.templateName}>{template.name}</Text>
-            </TouchableOpacity>
-          ))}
-        </View>
-      </View>
+      {!editorVisible && (
+        <Animated.View style={{ opacity: slideAnim.interpolate({ inputRange: [0,1], outputRange: [1,0] }) }}>
+          <View style={styles.section}>
+            <View style={styles.grid4}>
+              {templates.map((t) => (
+                <View key={t.id} style={styles.gridItem}>
+                  <TouchableOpacity
+                    activeOpacity={0.9}
+                    style={[styles.cardBox, activeId === t.id && styles.cardBoxActive]}
+                    onPress={() => handleTemplatePress(t)}
+                    onLongPress={() => { setActiveId(t.id); openEditor(); }}
+                  >
+                    {/* GIF preview placeholder (replace source later) */}
+                    {t.preview ? (
+                      <Image source={t.preview} style={styles.cardImage} resizeMode="cover" />
+                    ) : (
+                      <View style={styles.placeholder}>
+                        <Icon name="movie" size={28} color={Colors.textMuted} />
+                      </View>
+                    )}
+                    {activeId === t.id && (
+                      <View style={styles.activeOverlay}>
+                        <TouchableOpacity onPress={openEditor} style={styles.editCenterBtn} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+                          <Icon name="edit" size={20} color={Colors.textPrimary} />
+                        </TouchableOpacity>
+                      </View>
+                    )}
+                  </TouchableOpacity>
+                  <Text style={styles.cardLabel} numberOfLines={1}>{t.name}</Text>
+                </View>
+              ))}
+            </View>
+          </View>
+        </Animated.View>
+      )}
 
       {/* Position Controls */}
+      {!editorVisible && (
       <View style={styles.section}>
         <Text style={styles.sectionTitle}>Position</Text>
         
@@ -111,9 +149,11 @@ const SubtitleTemplateTab = ({
             <Text style={styles.sliderValue}>1</Text>
           </View>
         </View>
-      </View>
+  </View>
+  )}
 
       {/* Scale Control */}
+      {!editorVisible && (
       <View style={styles.section}>
         <Text style={styles.sectionTitle}>Size</Text>
         
@@ -138,19 +178,47 @@ const SubtitleTemplateTab = ({
             <Text style={styles.sliderValue}>200%</Text>
           </View>
         </View>
-      </View>
+  </View>
+  )}
 
       {/* Reset Button */}
-      <TouchableOpacity 
-        style={styles.resetButton}
-        onPress={() => {
-          onPositionChange({ x: 0.5, y: 0.85 });
-          onScaleChange(1);
-        }}
-      >
-        <Icon name="refresh" size={16} color={Colors.textSecondary} />
-        <Text style={styles.resetText}>Reset to Default</Text>
-      </TouchableOpacity>
+      {!editorVisible && (
+        <TouchableOpacity 
+          style={styles.resetButton}
+          onPress={() => {
+            onPositionChange({ x: 0.5, y: 0.85 });
+            onScaleChange(1);
+          }}
+        >
+          <Icon name="refresh" size={16} color={Colors.textSecondary} />
+          <Text style={styles.resetText}>Reset to Default</Text>
+        </TouchableOpacity>
+      )}
+
+      {/* Slide-in Editor */}
+      {activeId && (
+        <Animated.View
+          pointerEvents={editorVisible ? 'auto' : 'none'}
+          style={{
+            transform: [{ translateX: slideAnim.interpolate({ inputRange: [0,1], outputRange: [50,0] }) }],
+            opacity: slideAnim.interpolate({ inputRange: [0,1], outputRange: [0,1] }),
+          }}
+        >
+          {editorVisible && (
+            <TemplateStylePanel
+              key={`panel-${activeId}-${(linebreakValue && (linebreakValue.maxWordsPerSegment ?? linebreakValue.targetWordsPerSegment ?? 'na'))}`}
+              value={currentStyle}
+              onChange={handleApplyStyle}
+              onBack={closeEditor}
+              linebreakValue={linebreakValue}
+              onLinebreakChange={onLinebreakChange}
+              onScaleChange={onScaleChange}
+              currentScale={subtitleScale}
+              templateId={activeId}
+            />
+          )}
+        </Animated.View>
+      )}
     </ScrollView>
   );
 };
@@ -161,7 +229,7 @@ const styles = StyleSheet.create({
     backgroundColor: Colors.background,
   },
   section: {
-    paddingHorizontal: Spacing.lg,
+    padding: Spacing.lg,
     marginBottom: Spacing.xl,
   },
   sectionTitle: {
@@ -175,35 +243,52 @@ const styles = StyleSheet.create({
     marginBottom: Spacing.lg,
     lineHeight: 20,
   },
-  templateGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: Spacing.md,
-  },
-  templateCard: {
-    backgroundColor: Colors.surface,
+  grid4: { flexDirection: 'row', flexWrap: 'wrap', marginHorizontal: -Spacing.sm },
+  gridItem: { width: '25%', paddingHorizontal: Spacing.sm, marginBottom: Spacing.lg },
+  cardBox: {
+    aspectRatio: 1,
     borderRadius: BorderRadius.md,
-    padding: Spacing.md,
-    alignItems: 'center',
-    width: '31%',
-    minWidth: 90,
+    backgroundColor: Colors.surface,
+    overflow: 'hidden',
     borderWidth: 1,
     borderColor: Colors.border,
+    position: 'relative',
   },
-  templateIcon: {
-    width: 48,
-    height: 48,
-    borderRadius: BorderRadius.round,
-    backgroundColor: Colors.primary + '20',
+  cardBoxActive: {
+    borderColor: Colors.primary,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.12,
+    shadowRadius: 4,
+    elevation: 4,
+  },
+  cardImage: { width: '100%', height: '100%' },
+  placeholder: { flex: 1, alignItems: 'center', justifyContent: 'center' },
+  activeOverlay: {
+    position: 'absolute', left: 0, right: 0, top: 0, bottom: 0,
+    backgroundColor: 'rgba(0,0,0,0.25)',
+    alignItems: 'center', justifyContent: 'center',
+  },
+  editCenterBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 24,
+    // backgroundColor: Colors.primary,
     alignItems: 'center',
     justifyContent: 'center',
-    marginBottom: Spacing.sm,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.2,
+    shadowRadius: 4,
+    elevation: 4,
   },
-  templateName: {
+  activeDot: { width: 10, height: 10, borderRadius: 5, backgroundColor: Colors.primary },
+  cardLabel: {
     ...TextStyles.caption,
     color: Colors.textPrimary,
     textAlign: 'center',
-    fontWeight: '500',
+    marginTop: Spacing.sm,
+    fontWeight: '600',
   },
   controlGroup: {
     marginBottom: Spacing.lg,

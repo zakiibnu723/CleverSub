@@ -94,7 +94,8 @@ const VideoPickerScreen = ({navigation}) => {
 
         setSelectedVideo({ ...video, uri: toEditorUri });
         setTimeout(() => {
-          navigation.navigate('Editor', { videoUri: toEditorUri, videoName: video.name });
+          // Replace the picker with editor so Back goes to Home
+          navigation.replace('Editor', { videoUri: toEditorUri, videoName: video.name });
         }, 800);
       }
     } catch (error) {

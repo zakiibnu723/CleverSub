@@ -51,7 +51,7 @@ const styles = StyleSheet.create({
   container: {
     flex: 1,
     backgroundColor: Colors.background,
-    marginTop: -Spacing.sm,
+    marginTop: -Spacing.md,
   },
   segmentWrapper: {
     // paddingHorizontal: Spacing.lg,
@@ -63,7 +63,7 @@ const styles = StyleSheet.create({
   },
   segmentContainer: {
     flexDirection: 'row',
-    backgroundColor: Colors.background,
+    backgroundColor: Colors.backgroundLight,
     borderWidth: 0,
     borderColor: Colors.border,
     // borderRadius: BorderRadius.lg,
@@ -78,15 +78,15 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     gap: 2,
     flexDirection: 'row',
-    borderBottomWidth: 1.4,
+    borderBottomWidth: 2.5,
     borderBottomColor: Colors.border,
   },
   segmentTabActive: {
-    backgroundColor: Colors.primary + '14',
-    borderTopEndRadius: BorderRadius.md,
-    borderTopStartRadius: BorderRadius.md,
+    // backgroundColor: Colors.primary + '12.5',
+    borderTopEndRadius: BorderRadius.sm,
+    borderTopStartRadius: BorderRadius.sm,
     borderColor: Colors.primary,
-    borderBottomWidth: 1.4,
+    borderBottomWidth: 2.5,
     borderBottomColor: Colors.primary,
   },
   tabIcon: {

@@ -63,20 +63,14 @@ const VideoControls = ({
 
   const handleSlidingStart = () => {
     setIsSliding(true);
-    // Debug log
-    console.log('[VideoControls] Sliding start');
   };
 
   const handleValueChange = (val) => {
     setSliderValue(val);
-    // Debug log
-    console.log('[VideoControls] Value change:', val);
   };
 
   const handleSlidingComplete = (val) => {
     setIsSliding(false);
-    // Debug log
-    console.log('[VideoControls] Sliding complete:', val);
     safeSeek(val);
   };
 
@@ -117,7 +111,7 @@ const VideoControls = ({
                   : "play-arrow"
             } 
             size={20} 
-            color={Colors.primary} 
+            color={Colors.textMuted} 
           />
         </TouchableOpacity>
         <TouchableOpacity 
@@ -146,6 +140,7 @@ const VideoControls = ({
           onSlidingComplete={handleSlidingComplete}
           minimumTrackTintColor={Colors.primary}
           maximumTrackTintColor={Colors.border}
+          thumbTintColor={Colors.primaryDark}
           thumbStyle={styles.sliderThumbMini}
           trackStyle={styles.sliderTrackMini}
           pointerEvents="auto"
@@ -201,7 +196,7 @@ const styles = StyleSheet.create({
     elevation: 1,
   },
   sliderContainerMini: {
-    marginTop: 2,
+    marginTop: -4,
     marginBottom: 2,
     minHeight: 32,
     justifyContent: 'center',
@@ -216,6 +211,7 @@ const styles = StyleSheet.create({
     width: 12,
     height: 12,
     borderRadius: 8,
+    // color: Colors.textMuted,
     shadowColor: Colors.primary,
     shadowOffset: { width: 0, height: 1 },
     shadowOpacity: 0.15,

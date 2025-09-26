@@ -54,6 +54,7 @@ const EditorScreen = ({ navigation, route }) => {
   const [currentTime, setCurrentTime] = useState(0);
   const [videoDuration, setVideoDuration] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
+  const [activeWordIndex, setActiveWordIndex] = useState(-1);
 
   // Suppress progress updates right after manual seek to avoid flicker
   const seekSuppressRef = useRef(0);
@@ -78,6 +79,137 @@ const EditorScreen = ({ navigation, route }) => {
   const [subtitleScale, setSubtitleScale] = useState(1);
   // Trigger key for forcing auto-center in edit tab
   const [centerTriggerKey, setCenterTriggerKey] = useState(0);
+  // Template + style state
+  const [currentTemplateId, setCurrentTemplateId] = useState('shortMinimal');
+  const [currentSubtitleStyle, setCurrentSubtitleStyle] = useState(null);
+  const [currentLinebreakConfig, setCurrentLinebreakConfig] = useState(null);
+  const [currentPerWordConfig, setCurrentPerWordConfig] = useState(null);
+  // Keep base words from ASR to allow re-breaking on template change
+  const baseWordsRef = useRef([]);
+  // Debounce timer for persisting scale/position changes
+  const persistScalePosDebounceRef = useRef(null);
+  // Debounce timer for applying linebreak changes
+  const linebreakApplyDebounceRef = useRef(null);
+  // Track if user performed manual subtitle text edits
+  const [hasManualEdits, setHasManualEdits] = useState(false);
+  const lastExitSaveRef = useRef(0);
+  // Refs to avoid stale state inside async processing
+  const templateIdRef = useRef('shortMinimal');
+  const linebreakConfigRef = useRef(null);
+  React.useEffect(() => { templateIdRef.current = currentTemplateId || 'shortMinimal'; }, [currentTemplateId]);
+  React.useEffect(() => { linebreakConfigRef.current = currentLinebreakConfig || null; }, [currentLinebreakConfig]);
+  // Update linebreak config and re-break subtitles strictly
+  const handleLinebreakChange = React.useCallback((lb) => {
+    const normalizedLB = {
+      ...(lb || {}),
+      maxWordsPerSegment: (lb && (lb.maxWordsPerSegment ?? lb.targetWordsPerSegment)) ?? 8,
+      targetWordsPerSegment: (lb && (lb.targetWordsPerSegment ?? lb.maxWordsPerSegment)) ?? 8,
+    };
+    setCurrentLinebreakConfig(normalizedLB);
+    if (linebreakApplyDebounceRef.current) {
+      clearTimeout(linebreakApplyDebounceRef.current);
+    }
+    linebreakApplyDebounceRef.current = setTimeout(() => {
+      try {
+        let words = [];
+        let preserveManualEdits = hasManualEdits || (currentProject && currentProject.manualEdited);
+        
+        // If user has made manual edits, derive words from edited subtitles
+        if (preserveManualEdits && Array.isArray(subtitles) && subtitles.length > 0) {
+          const collected = [];
+          for (const seg of subtitles) {
+            if (Array.isArray(seg.words)) {
+              for (const w of seg.words) {
+                if (w && typeof w.text === 'string') {
+                  collected.push({ word: w.text, start: Math.round((w.start ?? seg.start ?? 0) * 1000), end: Math.round((w.end ?? w.start ?? seg.end ?? 0) * 1000) });
+                }
+              }
+            } else if (typeof seg.text === 'string') {
+              // Split seg.text and bucket evenly in ms
+              const tokens = seg.text.trim().split(/\s+/).filter(Boolean);
+              const s0 = Math.round((seg.start || 0) * 1000);
+              const s1 = Math.round((seg.end || seg.start || 0) * 1000);
+              const dur = Math.max(0, s1 - s0);
+              const N = Math.max(1, tokens.length);
+              tokens.forEach((t, i) => {
+                const t0 = s0 + Math.floor((dur * i) / N);
+                const t1 = s0 + Math.floor((dur * (i + 1)) / N);
+                collected.push({ word: t, start: t0, end: t1 });
+              });
+            }
+          }
+          if (collected.length) words = collected;
+        } else {
+          // Use original base words from ASR
+          words = baseWordsRef.current || [];
+        }
+        
+        if (!words.length) return;
+  const segments = smartLineBreakCompact(words, normalizedLB || {});
+        const processed = segments.map((seg, idx) => ({
+          id: idx + 1,
+          start: (seg.start ?? 0) / 1000,
+          end: (seg.end ?? 0) / 1000,
+          text: seg.text,
+          confidence: 1,
+          words: Array.isArray(seg.words)
+            ? seg.words.map(w => ({ text: w.text, start: (w.start ?? seg.start ?? 0) / 1000, end: (w.end ?? w.start ?? seg.end ?? 0) / 1000 }))
+            : undefined,
+        }));
+        setSubtitles(processed);
+        // Persist immediately so it doesn't get lost
+        if (currentProject) {
+          const updatedProject = {
+            ...currentProject,
+            subtitles: processed,
+            subtitleCount: processed.length,
+            updatedAt: new Date().toISOString(),
+            templateId: currentTemplateId || currentProject.templateId || 'shortMinimal',
+            subtitleStyle: currentSubtitleStyle || currentProject.subtitleStyle || null,
+            linebreakConfig: normalizedLB || currentProject.linebreakConfig || null,
+            perWordConfig: currentPerWordConfig || currentProject.perWordConfig || null,
+            baseWords: baseWordsRef.current && baseWordsRef.current.length ? baseWordsRef.current : currentProject.baseWords,
+            subtitleScale,
+            subtitlePosition,
+            manualEdited: preserveManualEdits,
+          };
+          StorageService.saveProject(updatedProject).then(() => setCurrentProject(updatedProject)).catch(() => {});
+        }
+      } catch (e) {
+        console.warn('[EditorScreen] Failed to re-break with new linebreak config', e);
+      }
+    }, 250);
+  }, [currentProject, currentTemplateId, currentSubtitleStyle, currentPerWordConfig, subtitleScale, subtitlePosition, subtitles, hasManualEdits]);
+
+  // Persist subtitle scale/position whenever they change (debounced)
+  React.useEffect(() => {
+    if (!currentProject) return;
+    try {
+      if (persistScalePosDebounceRef.current) {
+        clearTimeout(persistScalePosDebounceRef.current);
+      }
+      persistScalePosDebounceRef.current = setTimeout(async () => {
+        try {
+          const updatedProject = {
+            ...currentProject,
+            subtitleScale,
+            subtitlePosition,
+            updatedAt: new Date().toISOString(),
+          };
+          await StorageService.saveProject(updatedProject);
+          setCurrentProject(updatedProject);
+        } catch (e) {
+          console.warn('Failed to persist scale/position:', e?.message || e);
+        }
+      }, 400);
+    } catch {}
+    return () => {
+      if (persistScalePosDebounceRef.current) {
+        clearTimeout(persistScalePosDebounceRef.current);
+        persistScalePosDebounceRef.current = null;
+      }
+    };
+  }, [subtitleScale, subtitlePosition, currentProject]);
   
   // Tab Configuration
   const tabs = React.useMemo(() => ([
@@ -159,18 +291,141 @@ const EditorScreen = ({ navigation, route }) => {
             debugProjectState('PROJECT_LOADED', project);
             setCurrentProject(project);
             setProjectTitle(stripExtension(project.title) || generateProjectTitle());
+            // Restore persisted position/scale if present
+            if (typeof project.subtitleScale === 'number') setSubtitleScale(project.subtitleScale);
+            if (project.subtitlePosition && typeof project.subtitlePosition === 'object') setSubtitlePosition(project.subtitlePosition);
+            if (project.manualEdited) setHasManualEdits(true);
             
             // Set video duration from saved project
             if (project.duration) {
               setVideoDuration(project.duration);
             }
             
-            // ALWAYS load existing subtitles if they exist - don't reprocess!
+            // Restore template/style/linebreak config if present; else set defaults and persist
+            let restoredTemplateId = project.templateId;
+            let restoredStyle = project.subtitleStyle;
+            let restoredLinebreak = project.linebreakConfig;
+            let restoredPerWord = project.perWordConfig;
+            let needPersistDefaults = false;
+            try {
+              const { TEMPLATE_PRESETS, LINEBREAK_PRESETS, PER_WORD_PRESETS } = require('../templates');
+              if (!restoredTemplateId) { restoredTemplateId = 'shortMinimal'; needPersistDefaults = true; }
+              if (!restoredStyle) { restoredStyle = TEMPLATE_PRESETS['shortMinimal']; needPersistDefaults = true; }
+              if (!restoredLinebreak) { restoredLinebreak = LINEBREAK_PRESETS['shortMinimal']; needPersistDefaults = true; }
+              if (!restoredPerWord) { restoredPerWord = PER_WORD_PRESETS['shortMinimal']; needPersistDefaults = true; }
+            } catch (e) {
+              // Fallback defaults if templates module unavailable for some reason
+              if (!restoredTemplateId) { restoredTemplateId = 'shortMinimal'; needPersistDefaults = true; }
+              if (!restoredStyle) { restoredStyle = null; needPersistDefaults = true; }
+              if (!restoredLinebreak) { restoredLinebreak = { minDuration: 1000, pauseThreshold: 400 }; needPersistDefaults = true; }
+              if (!restoredPerWord) { restoredPerWord = { enabled: false, window: { pre: 0.1, post: 0.12 }, style: {}, animation: { type: 'fade', inMs: 120, outMs: 140 } }; needPersistDefaults = true; }
+            }
+            const restoredNormalizedLB = {
+              ...(restoredLinebreak || {}),
+              maxWordsPerSegment: (restoredLinebreak && (restoredLinebreak.maxWordsPerSegment ?? restoredLinebreak.targetWordsPerSegment)) ?? 8,
+              targetWordsPerSegment: (restoredLinebreak && (restoredLinebreak.targetWordsPerSegment ?? restoredLinebreak.maxWordsPerSegment)) ?? 8,
+            };
+            setCurrentTemplateId(restoredTemplateId);
+            setCurrentSubtitleStyle(restoredStyle || null);
+            setCurrentLinebreakConfig(restoredNormalizedLB || null);
+            setCurrentPerWordConfig(restoredPerWord || null);
+            // If we have manual edits, prefer saved subtitles and skip re-break
+            if (project.manualEdited && project.subtitles && project.subtitles.length > 0) {
+              if (Array.isArray(project.baseWords) && project.baseWords.length) {
+                baseWordsRef.current = project.baseWords;
+              }
+              setSubtitles(project.subtitles);
+              setIsProcessing(false);
+              console.log('✅ Loaded saved subtitles (manualEdited=true), skipped re-break.');
+              // Ensure project's videoUri is durable; if content://, import and relink
+              if (project.videoUri && String(project.videoUri).startsWith('content://')) {
+                try {
+                  const persistent = await MediaService.importVideoToAppStorage(project.videoUri, `${project.title || 'video'}.mp4`);
+                  if (persistent && persistent !== project.videoUri) {
+                    const fixed = { ...project, videoUri: persistent, updatedAt: new Date().toISOString() };
+                    await StorageService.saveProject(fixed);
+                    setCurrentProject(fixed);
+                    console.log('� Project videoUri persisted to app storage');
+                  }
+                } catch (e) {
+                  console.warn('⚠️ Failed to persist project videoUri, will try to play original');
+                }
+              }
+              // If we had to set defaults, persist them
+              if (needPersistDefaults) {
+                try {
+                  const defaulted = { ...project, templateId: restoredTemplateId, subtitleStyle: restoredStyle, linebreakConfig: restoredNormalizedLB, perWordConfig: restoredPerWord, subtitleScale, subtitlePosition, updatedAt: new Date().toISOString() };
+                  await StorageService.saveProject(defaulted);
+                  setCurrentProject(defaulted);
+                } catch {}
+              }
+              return;
+            }
+            // Else: If we have baseWords and linebreak config, re-break
+            if (project.baseWords && restoredLinebreak) {
+              baseWordsRef.current = project.baseWords;
+              try {
+                const segs = smartLineBreakCompact(project.baseWords, restoredNormalizedLB);
+                const processedSubtitles = segs.map((seg, idx) => ({
+                  id: idx + 1,
+                  start: (seg.start ?? 0) / 1000,
+                  end: (seg.end ?? 0) / 1000,
+                  text: seg.text,
+                  confidence: 1,
+                  // Include per-word timing if available
+                  words: Array.isArray(seg.words)
+                    ? seg.words.map(w => ({
+                        text: w.text,
+                        start: ((w.start ?? seg.start) ?? 0) / 1000,
+                        end: ((w.end ?? w.start ?? seg.end) ?? 0) / 1000,
+                      }))
+                    : undefined,
+                }));
+                setSubtitles(processedSubtitles);
+                setIsProcessing(false);
+                console.log('✅ Loaded and re-broke subtitles with saved template:', processedSubtitles.length);
+              } catch (e) {
+                setSubtitles(project.subtitles || []);
+                setIsProcessing(false);
+                console.warn('Failed to re-break with saved template, fallback to saved subtitles.');
+              }
+              // Ensure project's videoUri is durable; if content://, import and relink
+              if (project.videoUri && String(project.videoUri).startsWith('content://')) {
+                try {
+                  const persistent = await MediaService.importVideoToAppStorage(project.videoUri, `${project.title || 'video'}.mp4`);
+                  if (persistent && persistent !== project.videoUri) {
+                    const fixed = { ...project, videoUri: persistent, updatedAt: new Date().toISOString() };
+                    await StorageService.saveProject(fixed);
+                    setCurrentProject(fixed);
+                    console.log('� Project videoUri persisted to app storage');
+                  }
+                } catch (e) {
+                  console.warn('⚠️ Failed to persist project videoUri, will try to play original');
+                }
+              }
+              // If we had to set defaults, persist them
+              if (needPersistDefaults) {
+                try {
+                  const defaulted = { ...project, templateId: restoredTemplateId, subtitleStyle: restoredStyle, linebreakConfig: restoredNormalizedLB, perWordConfig: restoredPerWord, subtitleScale, subtitlePosition, updatedAt: new Date().toISOString() };
+                  await StorageService.saveProject(defaulted);
+                  setCurrentProject(defaulted);
+                } catch {}
+              }
+              return;
+            }
+            // Fallback: load existing subtitles if present
             if (project.subtitles && project.subtitles.length > 0) {
               setSubtitles(project.subtitles);
               setIsProcessing(false);
               console.log('✅ Loaded existing subtitles:', project.subtitles.length, 'status:', project.status);
-              
+              // Persist defaults if missing
+              if (needPersistDefaults) {
+                try {
+                  const defaulted = { ...project, templateId: restoredTemplateId, subtitleStyle: restoredStyle, linebreakConfig: restoredNormalizedLB, perWordConfig: restoredPerWord, subtitleScale, subtitlePosition, updatedAt: new Date().toISOString() };
+                  await StorageService.saveProject(defaulted);
+                  setCurrentProject(defaulted);
+                } catch {}
+              }
               // Ensure project's videoUri is durable; if content://, import and relink
               if (project.videoUri && String(project.videoUri).startsWith('content://')) {
                 try {
@@ -186,7 +441,7 @@ const EditorScreen = ({ navigation, route }) => {
                 }
               }
               return;
-            } 
+            }
             
             // If project exists but no subtitles and status is completed - error state
             if (project.status === 'completed' && (!project.subtitles || project.subtitles.length === 0)) {
@@ -294,14 +549,31 @@ const EditorScreen = ({ navigation, route }) => {
         (prog) => setProgress(prog)
       );
 
-      // 2. Preprocess tokens to words with timings
-      const words = preprocessTranscription(result);
-      console.log('Preprocessed words:', words);
+    // 2. Preprocess tokens to words with timings
+    const words = preprocessTranscription(result);
+    console.log('Preprocessed words:', words);
+    baseWordsRef.current = words;
       
-      // 3. Break into subtitle segments with lineBreaker
-      const segments = smartLineBreakCompact(words, {
-        minDuration: 1000, // ms
-        pauseThreshold: 400, // ms
+      // 3. Break into subtitle segments with template linebreak config (use latest via refs)
+      let linebreakConfig = linebreakConfigRef.current || null;
+  const templateForProcess = templateIdRef.current || 'shortMinimal';
+      if (!linebreakConfig && templateForProcess) {
+        // fallback to template preset
+        try {
+          const { LINEBREAK_PRESETS } = require('../templates');
+          linebreakConfig = LINEBREAK_PRESETS[templateForProcess] || LINEBREAK_PRESETS['shortMinimal'];
+        } catch (e) {
+          linebreakConfig = {
+            minDuration: 1000,
+            pauseThreshold: 400,
+            joinShortPrev: true,
+          };
+        }
+      }
+      console.log('[EditorScreen] Processing with template:', templateForProcess, 'linebreak keys:', Object.keys(linebreakConfig||{}));
+      const segments = smartLineBreakCompact(words, linebreakConfig || {
+        minDuration: 1000,
+        pauseThreshold: 400,
         joinShortPrev: true,
       });
 
@@ -313,10 +585,28 @@ const EditorScreen = ({ navigation, route }) => {
           end: (seg.end ?? 0) / 1000,
           text: seg.text,
           confidence: 1,
+          // Include per-word timing for karaoke highlighting
+          words: Array.isArray(seg.words)
+            ? seg.words.map(w => ({
+                text: w.text,
+                start: ((w.start ?? seg.start) ?? 0) / 1000,
+                end: ((w.end ?? w.start ?? seg.end) ?? 0) / 1000,
+              }))
+            : undefined,
         }));
-        
         setSubtitles(processedSubtitles);
-        
+        // Ensure default template/style set on first process
+        let templateToSave = templateForProcess;
+        let styleToSave = currentSubtitleStyle;
+        if (!templateToSave || !styleToSave) {
+          try {
+            const { TEMPLATE_PRESETS } = require('../templates');
+            templateToSave = templateToSave || 'shortMinimal';
+            styleToSave = styleToSave || TEMPLATE_PRESETS['shortMinimal'];
+            setCurrentTemplateId(templateToSave);
+            setCurrentSubtitleStyle(styleToSave);
+          } catch {}
+        }
         // Auto-save project with subtitles ONLY when successful
         if (projectRef && processedSubtitles.length > 0) {
           const updatedProject = {
@@ -326,15 +616,23 @@ const EditorScreen = ({ navigation, route }) => {
             status: 'completed',
             updatedAt: new Date().toISOString(),
             completedAt: new Date().toISOString(), // Track completion time
+            templateId: templateToSave || 'shortMinimal',
+            subtitleStyle: styleToSave || null,
+            linebreakConfig: linebreakConfig,
+            perWordConfig: currentPerWordConfig || null,
+            baseWords: words,
+            subtitleScale,
+            subtitlePosition,
+            manualEdited: false,
           };
-          
           try {
             await StorageService.saveProject(updatedProject);
             setCurrentProject(updatedProject);
-            console.log('✅ Project auto-saved with subtitles:', {
+            console.log('✅ Project auto-saved with subtitles and template:', {
               id: updatedProject.id,
               subtitleCount: updatedProject.subtitleCount,
-              status: updatedProject.status
+              status: updatedProject.status,
+              templateId: updatedProject.templateId,
             });
           } catch (error) {
             console.error('❌ Error saving project with subtitles:', error);
@@ -368,9 +666,19 @@ const EditorScreen = ({ navigation, route }) => {
    * Navigation Handlers
    */
   const handleBack = async () => {
-    // Force save project before leaving if we have subtitles
-    if (currentProject && subtitles.length > 0) {
+    // Always persist latest template/style/linebreak/baseWords on exit
+    if (currentProject) {
       try {
+        // Cheap diff to detect text edits if manualEdited flag wasn't already set
+        let editedManually = currentProject?.manualEdited === true || hasManualEdits === true;
+        if (!editedManually && Array.isArray(currentProject?.subtitles) && Array.isArray(subtitles)) {
+          if (currentProject.subtitles.length !== subtitles.length) editedManually = true;
+          else {
+            for (let i = 0; i < Math.min(subtitles.length, 5); i++) {
+              if ((currentProject.subtitles[i]?.text || '') !== (subtitles[i]?.text || '')) { editedManually = true; break; }
+            }
+          }
+        }
         const finalProject = {
           ...currentProject,
           subtitles,
@@ -378,25 +686,25 @@ const EditorScreen = ({ navigation, route }) => {
           status: 'completed',
           updatedAt: new Date().toISOString(),
           title: projectTitle,
+          templateId: currentTemplateId || currentProject.templateId || 'shortMinimal',
+          subtitleStyle: currentSubtitleStyle || currentProject.subtitleStyle || null,
+          linebreakConfig: currentLinebreakConfig || currentProject.linebreakConfig || null,
+          perWordConfig: currentPerWordConfig || currentProject.perWordConfig || null,
+          subtitleScale,
+          subtitlePosition,
+          baseWords: baseWordsRef.current && baseWordsRef.current.length ? baseWordsRef.current : currentProject.baseWords,
+          manualEdited: editedManually,
+          subtitlesEditedAt: editedManually ? new Date().toISOString() : (currentProject.subtitlesEditedAt || null),
         };
-        
         await StorageService.saveProject(finalProject);
+        setCurrentProject(finalProject);
         console.log('💾 Project force-saved before exit:', finalProject.id);
       } catch (error) {
         console.error('❌ Error force-saving project before exit:', error);
       }
     }
     
-    Alert.alert(
-      'Exit Editor?',
-      currentProject && subtitles.length > 0 
-        ? 'Project has been saved successfully' 
-        : 'No changes to save',
-      [
-        { text: 'Cancel', style: 'cancel' },
-        { text: 'Exit', onPress: () => navigation.goBack() },
-      ]
-    );
+    navigation.goBack();
   };
 
   const handleExport = () => {
@@ -436,9 +744,27 @@ const EditorScreen = ({ navigation, route }) => {
         }
         currentSubtitleIndexRef.current = idx;
         setCurrentSubtitleId(subtitles[idx]?.id ?? null);
+        // Compute active word index for the selected subtitle at clamped time
+        const pw = currentPerWordConfig || {};
+        const pre = Math.max(0, parseFloat(pw?.window?.pre ?? 0));
+        const post = Math.max(0, parseFloat(pw?.window?.post ?? 0));
+        const seg = subtitles[idx];
+        let wIdx = -1;
+        if (seg && Array.isArray(seg.words)) {
+          for (let i = 0; i < seg.words.length; i++) {
+            const w = seg.words[i];
+            if (typeof w.start === 'number' && typeof w.end === 'number') {
+              const t0 = w.start - pre;
+              const t1 = w.end + post;
+              if (clamped >= t0 && clamped < t1) { wIdx = i; break; }
+            }
+          }
+        }
+        setActiveWordIndex(wIdx);
       } else {
         currentSubtitleIndexRef.current = -1;
         setCurrentSubtitleId(null);
+        setActiveWordIndex(-1);
       }
       // Suppress onProgress updates for a short window to let player settle
       seekSuppressRef.current = Date.now() + 350; // ms
@@ -522,7 +848,7 @@ const EditorScreen = ({ navigation, route }) => {
     }
   };
 
-  // Throttle progress updates to avoid choppy UI and excessive re-renders
+  // Throttle progress updates conservatively to keep highlight realtime
   const lastProgressRef = React.useRef(0);
   const lastDisplayRef = React.useRef(0);
   const handleVideoProgress = (data) => {
@@ -562,11 +888,41 @@ const EditorScreen = ({ navigation, route }) => {
       }
     }
 
-    // Decimate display time updates to reduce churn (>= ~60ms)
-    if (Math.abs(t - lastDisplayRef.current) >= 0.06) {
+    // Decimate display time updates lightly (>= ~16ms) to align with 60fps without rounding
+    if (Math.abs(t - lastDisplayRef.current) >= 0.016) {
       lastDisplayRef.current = t;
-      const rounded = Math.max(0, Math.min(videoDuration || Infinity, Math.round(t * 20) / 20)); // 50ms steps
-      setCurrentTime(rounded);
+      setCurrentTime(t);
+    }
+
+    // Update active word index within current subtitle
+    const segIdx = currentSubtitleIndexRef.current;
+    const seg = (subtitles && segIdx >= 0) ? subtitles[segIdx] : null;
+    const pw = currentPerWordConfig || {};
+    const pre = Math.max(0, parseFloat(pw?.window?.pre ?? 0));
+    const post = Math.max(0, parseFloat(pw?.window?.post ?? 0));
+    let wIdx = -1;
+    if (seg && Array.isArray(seg.words)) {
+      // Fast path: maintain previous active if still within
+      const prev = activeWordIndex;
+      if (prev >= 0 && prev < seg.words.length) {
+        const w = seg.words[prev];
+        if (typeof w.start === 'number' && typeof w.end === 'number') {
+          if (t >= (w.start - pre) && t < (w.end + post)) {
+            wIdx = prev;
+          }
+        }
+      }
+      if (wIdx === -1) {
+        for (let i = 0; i < seg.words.length; i++) {
+          const w = seg.words[i];
+          if (typeof w.start === 'number' && typeof w.end === 'number') {
+            if (t >= (w.start - pre) && t < (w.end + post)) { wIdx = i; break; }
+          }
+        }
+      }
+    }
+    if (wIdx !== activeWordIndex) {
+      setActiveWordIndex(wIdx);
     }
 
     // Gate the progress re-entrancy as well
@@ -585,11 +941,31 @@ const EditorScreen = ({ navigation, route }) => {
   }, [handleSeek]);
 
   const handleSubtitleEdit = async (updatedSubtitle) => {
-    const updatedSubtitles = subtitles.map(sub => 
-      sub.id === updatedSubtitle.id ? updatedSubtitle : sub
-    );
+    const updatedSubtitles = subtitles.map(sub => {
+      if (sub.id !== updatedSubtitle.id) return sub;
+      const next = { ...sub, text: updatedSubtitle.text, start: updatedSubtitle.start, end: updatedSubtitle.end };
+      const tokens = String(next.text || '').trim().split(/\s+/).filter(Boolean);
+      const segStart = next.start;
+      const segEnd = next.end;
+      const oldWords = Array.isArray(next.words) ? next.words : [];
+      if (tokens.length === 0) {
+        next.words = undefined;
+      } else if (oldWords.length > 0 && oldWords.length === tokens.length) {
+        next.words = oldWords.map((w, i) => ({ text: tokens[i], start: w.start, end: w.end }));
+      } else {
+        const N = tokens.length;
+        const dur = Math.max(0, (segEnd - segStart));
+        next.words = tokens.map((t, i) => {
+          const t0 = segStart + (dur * i) / N;
+          const t1 = segStart + (dur * (i + 1)) / N;
+          return { text: t, start: t0, end: t1 };
+        });
+      }
+      return next;
+    });
     
     setSubtitles(updatedSubtitles);
+    setHasManualEdits(true);
     
     // Auto-save project changes
     if (currentProject) {
@@ -598,6 +974,15 @@ const EditorScreen = ({ navigation, route }) => {
           ...currentProject,
           subtitles: updatedSubtitles,
           updatedAt: new Date().toISOString(),
+          templateId: currentTemplateId || currentProject.templateId || 'shortMinimal',
+          subtitleStyle: currentSubtitleStyle || currentProject.subtitleStyle || null,
+          linebreakConfig: currentLinebreakConfig || currentProject.linebreakConfig || null,
+          perWordConfig: currentPerWordConfig || currentProject.perWordConfig || null,
+          subtitleScale,
+          subtitlePosition,
+          baseWords: baseWordsRef.current && baseWordsRef.current.length ? baseWordsRef.current : currentProject.baseWords,
+          manualEdited: true,
+          subtitlesEditedAt: new Date().toISOString(),
         };
         
         await StorageService.saveProject(updatedProject);
@@ -608,6 +993,235 @@ const EditorScreen = ({ navigation, route }) => {
       }
     }
   };
+
+  /**
+   * Template + Style Integration
+   */
+  const handleTemplateSelect = React.useCallback(async (templateApplyResult) => {
+    // templateApplyResult: { templateId, style, linebreak }
+    if (!templateApplyResult) return;
+    const { templateId, style, linebreak, perWord } = templateApplyResult;
+    const normalizedLB = {
+      ...(linebreak || {}),
+      maxWordsPerSegment: (linebreak && (linebreak.maxWordsPerSegment ?? linebreak.targetWordsPerSegment)) ?? 8,
+      targetWordsPerSegment: (linebreak && (linebreak.targetWordsPerSegment ?? linebreak.maxWordsPerSegment)) ?? 8,
+    };
+    // Batch updates to avoid intermediate renders using stale values
+    if (React.startTransition) {
+      React.startTransition(() => {
+        setCurrentTemplateId(templateId);
+        setCurrentSubtitleStyle(style);
+        setCurrentLinebreakConfig(normalizedLB);
+        setCurrentPerWordConfig(perWord || null);
+      });
+    } else {
+      setCurrentTemplateId(templateId);
+      setCurrentSubtitleStyle(style);
+      setCurrentLinebreakConfig(normalizedLB);
+      setCurrentPerWordConfig(perWord || null);
+    }
+    console.log('[TemplateSelect] Applied template:', templateId, 'maxWords:', normalizedLB.maxWordsPerSegment, 'target:', normalizedLB.targetWordsPerSegment);
+    
+    // Determine source words for re-breaking
+    let words = [];
+    let preserveManualEdits = hasManualEdits || (currentProject && currentProject.manualEdited);
+    
+    if (preserveManualEdits && Array.isArray(subtitles) && subtitles.length > 0) {
+      // If user has made manual edits, derive words from edited subtitles
+      const collected = [];
+      for (const seg of subtitles) {
+        if (Array.isArray(seg.words)) {
+          for (const w of seg.words) {
+            if (w && typeof w.text === 'string') {
+              collected.push({ word: w.text, start: Math.round((w.start ?? seg.start ?? 0) * 1000), end: Math.round((w.end ?? w.start ?? seg.end ?? 0) * 1000) });
+            }
+          }
+        } else if (typeof seg.text === 'string') {
+          // Split seg.text and bucket evenly in ms
+          const tokens = seg.text.trim().split(/\s+/).filter(Boolean);
+          const s0 = Math.round((seg.start || 0) * 1000);
+          const s1 = Math.round((seg.end || seg.start || 0) * 1000);
+          const dur = Math.max(0, s1 - s0);
+          const N = Math.max(1, tokens.length);
+          tokens.forEach((t, i) => {
+            const t0 = s0 + Math.floor((dur * i) / N);
+            const t1 = s0 + Math.floor((dur * (i + 1)) / N);
+            collected.push({ word: t, start: t0, end: t1 });
+          });
+        }
+      }
+      if (collected.length) words = collected;
+    } else {
+      // Use original base words from ASR
+      words = baseWordsRef.current || [];
+    }
+    
+    // Re-break only if we have words
+    if (words.length > 0) {
+      try {
+        const segs = smartLineBreakCompact(words, normalizedLB || {});
+        const processedSubtitles = segs.map((seg, idx) => ({
+          id: idx + 1,
+          start: (seg.start ?? 0) / 1000,
+          end: (seg.end ?? 0) / 1000,
+          text: seg.text,
+          confidence: 1,
+          words: Array.isArray(seg.words)
+            ? seg.words.map(w => ({
+                text: w.text,
+                start: ((w.start ?? seg.start) ?? 0) / 1000,
+                end: ((w.end ?? w.start ?? seg.end) ?? 0) / 1000,
+              }))
+            : undefined,
+        }));
+        setSubtitles(processedSubtitles);
+        // Reset active subtitle based on currentTime
+        if (processedSubtitles.length) {
+          let idx = processedSubtitles.findIndex(s => currentTime >= (s.start - 0.08) && currentTime <= (s.end + 0.08));
+          if (idx < 0) {
+            for (let i = 0; i < processedSubtitles.length; i++) {
+              if (currentTime <= processedSubtitles[i].start + 0.18) { idx = i; break; }
+            }
+            if (idx < 0) idx = processedSubtitles.length - 1;
+          }
+          currentSubtitleIndexRef.current = idx;
+          setCurrentSubtitleId(processedSubtitles[idx]?.id ?? null);
+        } else {
+          currentSubtitleIndexRef.current = -1;
+          setCurrentSubtitleId(null);
+        }
+        // Persist template/style/linebreak config and baseWords
+        if (currentProject) {
+          try {
+            const updatedProject = {
+              ...currentProject,
+              templateId,
+              subtitleStyle: style,
+              linebreakConfig: normalizedLB,
+              perWordConfig: perWord || null,
+              baseWords: baseWordsRef.current && baseWordsRef.current.length ? baseWordsRef.current : currentProject.baseWords,
+              subtitles: processedSubtitles,
+              subtitleCount: processedSubtitles.length,
+              updatedAt: new Date().toISOString(),
+              subtitleScale,
+              subtitlePosition,
+              manualEdited: preserveManualEdits,
+            };
+            await StorageService.saveProject(updatedProject);
+            setCurrentProject(updatedProject);
+            console.log('💾 Project updated with new template/style/linebreak.');
+          } catch (e) {
+            console.warn('Failed to persist template/style/linebreak:', e);
+          }
+        }
+      } catch (e) {
+        console.warn('Re-break with template failed:', e);
+      }
+    } else {
+      // No words available: still persist the selected template/style/linebreak
+      if (currentProject) {
+        try {
+          const updatedProject = {
+            ...currentProject,
+            templateId,
+            subtitleStyle: style,
+            linebreakConfig: normalizedLB,
+            perWordConfig: perWord || null,
+            updatedAt: new Date().toISOString(),
+            subtitleScale,
+            subtitlePosition,
+            manualEdited: preserveManualEdits,
+          };
+          await StorageService.saveProject(updatedProject);
+          setCurrentProject(updatedProject);
+          console.log('💾 Project updated with template/style (no re-break).');
+        } catch (e) {
+          console.warn('Failed to persist template/style without re-break:', e);
+        }
+      }
+    }
+  }, [currentTime, currentProject, hasManualEdits, subtitles]);
+
+  const handleStyleChange = React.useCallback(async (stylePatch) => {
+    const nextStyle = { ...(currentSubtitleStyle || {}), ...(stylePatch || {}) };
+    setCurrentSubtitleStyle(nextStyle);
+    // Persist style change
+    if (currentProject) {
+      try {
+        const updatedProject = {
+          ...currentProject,
+          subtitleStyle: nextStyle,
+          templateId: currentTemplateId || currentProject.templateId || 'shortMinimal',
+          linebreakConfig: currentLinebreakConfig || currentProject.linebreakConfig || null,
+          perWordConfig: currentPerWordConfig || currentProject.perWordConfig || null,
+          subtitleScale,
+          subtitlePosition,
+          updatedAt: new Date().toISOString(),
+          // Style change alone doesn't change manualEdited flag
+        };
+        await StorageService.saveProject(updatedProject);
+        setCurrentProject(updatedProject);
+        console.log('💾 Project updated with new style.');
+      } catch (e) {
+        console.warn('Failed to persist style change:', e);
+      }
+    }
+  }, [currentProject, currentSubtitleStyle, currentTemplateId, currentLinebreakConfig]);
+
+  // Ensure we persist on any navigation leave, including system back/gesture
+  React.useEffect(() => {
+    const saveOnExit = async () => {
+      if (!currentProject) return;
+      const now = Date.now();
+      if (now - (lastExitSaveRef.current || 0) < 800) return; // debounce double save
+      lastExitSaveRef.current = now;
+      try {
+        let editedManually = currentProject?.manualEdited === true || hasManualEdits === true;
+        if (!editedManually && Array.isArray(currentProject?.subtitles) && Array.isArray(subtitles)) {
+          if (currentProject.subtitles.length !== subtitles.length) editedManually = true;
+          else {
+            for (let i = 0; i < Math.min(subtitles.length, 5); i++) {
+              if ((currentProject.subtitles[i]?.text || '') !== (subtitles[i]?.text || '')) { editedManually = true; break; }
+            }
+          }
+        }
+        const finalProject = {
+          ...currentProject,
+          subtitles,
+          subtitleCount: subtitles.length,
+          status: 'completed',
+          updatedAt: new Date().toISOString(),
+          title: projectTitle,
+          templateId: currentTemplateId || currentProject.templateId || 'shortMinimal',
+          subtitleStyle: currentSubtitleStyle || currentProject.subtitleStyle || null,
+          linebreakConfig: currentLinebreakConfig || currentProject.linebreakConfig || null,
+          perWordConfig: currentPerWordConfig || currentProject.perWordConfig || null,
+          subtitleScale,
+          subtitlePosition,
+          baseWords: baseWordsRef.current && baseWordsRef.current.length ? baseWordsRef.current : currentProject.baseWords,
+          manualEdited: editedManually,
+          subtitlesEditedAt: editedManually ? new Date().toISOString() : (currentProject.subtitlesEditedAt || null),
+        };
+        await StorageService.saveProject(finalProject);
+        setCurrentProject(finalProject);
+        console.log('💾 Project auto-saved on navigation exit');
+      } catch (e) {
+        console.warn('Failed to save on navigation exit:', e);
+      }
+    };
+    const handler = (e) => {
+      e.preventDefault();
+      (async () => {
+        await saveOnExit();
+        // After saving, proceed with the original action
+        try { navigation.dispatch(e.data.action); } catch {}
+      })();
+    };
+    const unsub = navigation.addListener('beforeRemove', handler);
+    return () => {
+      try { unsub && unsub(); } catch {}
+    };
+  }, [navigation, currentProject, subtitles, projectTitle, currentTemplateId, currentSubtitleStyle, currentLinebreakConfig, currentPerWordConfig, subtitleScale, subtitlePosition, hasManualEdits]);
 
   /**
    * Handle project title change
@@ -692,7 +1306,12 @@ const EditorScreen = ({ navigation, route }) => {
           onLoad={handleVideoLoad}
           onProgress={handleVideoProgress}
           onEnd={handleVideoEnd}
+          activeWordIndex={activeWordIndex}
           currentSubtitle={currentSubtitle}
+          subtitleStyle={currentSubtitleStyle}
+          linebreakConfig={currentLinebreakConfig}
+          currentTime={currentTime}
+          perWordHighlightConfig={currentPerWordConfig}
           subtitlePosition={subtitlePosition}
           subtitleScale={subtitleScale}
           videoDimensions={videoDimensions}
@@ -728,6 +1347,12 @@ const EditorScreen = ({ navigation, route }) => {
             subtitleScale={subtitleScale}
             onPositionChange={setSubtitlePosition}
             onScaleChange={setSubtitleScale}
+            onTemplateSelect={handleTemplateSelect}
+            onStyleChange={handleStyleChange}
+            activeTemplateId={currentTemplateId}
+            styleValue={currentSubtitleStyle}
+            linebreakValue={currentLinebreakConfig}
+            onLinebreakChange={handleLinebreakChange}
           />
         )}
         
@@ -847,7 +1472,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     paddingHorizontal: Spacing.lg,
     paddingVertical: Spacing.md,
-    backgroundColor: Colors.surface,
+    backgroundColor: Colors.backgroundLight,
     borderBottomWidth: 1,
     borderBottomColor: Colors.border,
     shadowColor: '#000',

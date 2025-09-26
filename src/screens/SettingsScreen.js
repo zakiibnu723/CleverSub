@@ -139,7 +139,7 @@ const SettingsScreen = ({navigation}) => {
       disabled={item.isSwitch}
     >
       <View style={styles.itemIcon}>
-        <Icon name={item.icon} size={20} color={Colors.primary} />
+        <Icon name={item.icon} size={20} color={Colors.textPrimary} />
       </View>
       
       <View style={styles.itemContent}>
@@ -171,7 +171,7 @@ const SettingsScreen = ({navigation}) => {
         {/* User Info Card */}
         <View style={styles.userCard}>
           <View style={styles.userAvatar}>
-            <Icon name="person" size={32} color={Colors.primary} />
+            <Icon name="person" size={32} color={Colors.textPrimary} />
           </View>
           <View style={styles.userInfo}>
             <Text style={styles.userName}>Pengguna SubMagic</Text>
@@ -227,7 +227,7 @@ const styles = StyleSheet.create({
     width: 56,
     height: 56,
     borderRadius: 28,
-    backgroundColor: Colors.surface,
+    backgroundColor: Colors.primary,
     justifyContent: 'center',
     alignItems: 'center',
     marginRight: Spacing.md,
@@ -272,7 +272,7 @@ const styles = StyleSheet.create({
     width: 32,
     height: 32,
     borderRadius: BorderRadius.sm,
-    backgroundColor: Colors.surface,
+    backgroundColor: Colors.primary,
     justifyContent: 'center',
     alignItems: 'center',
     marginRight: Spacing.md,

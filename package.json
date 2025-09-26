@@ -39,7 +39,8 @@
     "react-native-share": "^10.2.1",
     "react-native-toast-message": "^2.2.1",
     "react-native-vector-icons": "^10.3.0",
-    "react-native-video": "^6.16.1"
+    "react-native-video": "^6.16.1",
+    "reanimated-color-picker": "^4.1.1"
   },
   "devDependencies": {
     "@babel/core": "^7.25.2",

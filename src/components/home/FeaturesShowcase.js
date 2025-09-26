@@ -49,7 +49,7 @@ const FeaturesShowcase = () => {
               <Icon 
                 name={feature.icon} 
                 size={24} 
-                color={Colors.primary}
+                color={Colors.textPrimary}
               />
             </View>
             <View style={styles.content}>
@@ -95,7 +95,7 @@ const styles = StyleSheet.create({
     width: 48,
     height: 48,
     borderRadius: BorderRadius.md,
-    backgroundColor: Colors.surface,
+    backgroundColor: Colors.primary,
     justifyContent: 'center',
     alignItems: 'center',
     marginRight: Spacing.md,

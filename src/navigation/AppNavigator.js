@@ -38,7 +38,7 @@ const TabNavigator = () => {
           paddingTop: 8,
           height: 68,
         },
-        tabBarActiveTintColor: Colors.primary,
+        tabBarActiveTintColor: Colors.textPrimary,
         tabBarInactiveTintColor: Colors.textMuted,
         tabBarLabelStyle: {
           fontSize: 12,
